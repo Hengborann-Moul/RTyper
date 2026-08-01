@@ -1,0 +1,7 @@
+language = "go"
+label = "go_worker"
+body = '''func worker(input <-chan int, output chan<- int) {
+    for value := range input {
+        output <- value * 2
+    }
+}'''

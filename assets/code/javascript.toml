@@ -1,0 +1,6 @@
+language = "javascript"
+label = "javascript_async"
+body = '''async function loadUser(id) {
+  const response = await fetch(`/api/users/${id}`);
+  return response.json();
+}'''

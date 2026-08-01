@@ -1,0 +1,7 @@
+language = "sql"
+label = "sql_summary"
+body = '''SELECT customer_id, COUNT(*) AS order_count
+FROM orders
+WHERE created_at >= CURRENT_DATE - INTERVAL '30 days'
+GROUP BY customer_id
+ORDER BY order_count DESC;'''

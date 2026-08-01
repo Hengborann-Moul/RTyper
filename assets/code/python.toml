@@ -1,0 +1,6 @@
+language = "python"
+label = "python_pipeline"
+body = '''def transform(values):
+    return [value * 2 for value in values if value > 0]
+
+print(transform([1, -2, 3, 4]))'''

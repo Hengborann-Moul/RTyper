@@ -1,0 +1,371 @@
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use anyhow::Result;
+use chrono::Utc;
+use ratatui::{
+    Frame, Terminal,
+    backend::Backend,
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    layout::{Constraint, Direction, Layout},
+    style::{Color, Modifier, Style},
+    text::Line,
+    widgets::{Block, Borders, Paragraph},
+};
+
+use super::{
+    event::{self, AppEvent},
+    widgets::{history, keyboard::KeyboardState, metrics_bar, results, text_pane},
+};
+use crate::{
+    cli::TestOptions,
+    corpus,
+    engine::{Input, Metrics, TypingSession},
+    storage::{SessionRecord, Storage},
+};
+
+enum Screen {
+    Menu,
+    Test,
+    Results,
+    History,
+}
+enum Mode {
+    Timed(u64),
+    Words(usize),
+    File(PathBuf),
+    Code(String),
+    Zen,
+}
+
+struct TestState {
+    mode: Mode,
+    session: TypingSession,
+    started_at: chrono::DateTime<Utc>,
+    keyboard: KeyboardState,
+    metrics: Metrics,
+    corpus: String,
+    language: Option<String>,
+    saved: bool,
+}
+
+pub fn run<B: Backend>(
+    terminal: &mut Terminal<B>,
+    options: TestOptions,
+    db_path: PathBuf,
+) -> Result<()>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    let storage = Storage::open(&db_path)?;
+    let mut app = App::new(options, storage)?;
+    loop {
+        terminal.draw(|frame| app.draw(frame))?;
+        match event::next()? {
+            AppEvent::Input(key) => {
+                if !app.input(key)? {
+                    break;
+                }
+            }
+            AppEvent::Tick => app.tick()?,
+        }
+    }
+    Ok(())
+}
+
+struct App {
+    screen: Screen,
+    options: TestOptions,
+    storage: Storage,
+    test: Option<TestState>,
+}
+
+impl App {
+    fn new(options: TestOptions, storage: Storage) -> Result<Self> {
+        let mut app = Self {
+            screen: Screen::Menu,
+            options,
+            storage,
+            test: None,
+        };
+        if app.has_explicit_mode() {
+            app.start_mode(app.mode_from_options())?;
+        }
+        Ok(app)
+    }
+
+    fn has_explicit_mode(&self) -> bool {
+        self.options.time.is_some()
+            || self.options.words.is_some()
+            || self.options.file.is_some()
+            || self.options.code.is_some()
+            || self.options.zen
+    }
+
+    fn mode_from_options(&self) -> Mode {
+        if let Some(time) = self.options.time {
+            Mode::Timed(time)
+        } else if let Some(words) = self.options.words {
+            Mode::Words(words)
+        } else if let Some(file) = &self.options.file {
+            Mode::File(file.clone())
+        } else if let Some(code) = &self.options.code {
+            Mode::Code(code.clone())
+        } else {
+            Mode::Zen
+        }
+    }
+
+    fn start_mode(&mut self, mode: Mode) -> Result<()> {
+        let mut rng = rand::rng();
+        let (target, corpus_name, language) = match &mode {
+            // Enough words that a long timed run cannot exhaust the text.
+            Mode::Timed(_) => (corpus::words(&mut rng, 400), "english_1k".to_string(), None),
+            Mode::Words(count) => (
+                corpus::words(&mut rng, *count),
+                "english_1k".to_string(),
+                None,
+            ),
+            Mode::File(path) => (corpus::file(path)?, path.display().to_string(), None),
+            Mode::Code(language) => {
+                let (text, label) = corpus::code(&mut rng, language)?;
+                (text, label, Some(language.clone()))
+            }
+            Mode::Zen => (corpus::zen(&mut rng), "zen".to_string(), None),
+        };
+        self.test = Some(TestState {
+            mode,
+            session: TypingSession::new(target),
+            started_at: Utc::now(),
+            keyboard: KeyboardState::default(),
+            metrics: Metrics::from_parts(&[], &[], 0, 1),
+            corpus: corpus_name,
+            language,
+            saved: false,
+        });
+        self.screen = Screen::Test;
+        Ok(())
+    }
+
+    fn input(&mut self, key: KeyEvent) -> Result<bool> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Ok(false);
+        }
+        // Shortcuts must never be typed into the test as literal characters.
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return Ok(true);
+        }
+        match self.screen {
+            Screen::Menu => match key.code {
+                KeyCode::Char('1') => self.start_mode(Mode::Timed(60))?,
+                KeyCode::Char('2') => self.start_mode(Mode::Timed(180))?,
+                KeyCode::Char('3') => self.start_mode(Mode::Words(50))?,
+                KeyCode::Char('4') => self.start_mode(Mode::Code("rust".to_string()))?,
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(false),
+                _ => {}
+            },
+            Screen::Test => {
+                let Some(test) = self.test.as_mut() else {
+                    return Ok(true);
+                };
+                let input = match key.code {
+                    KeyCode::Char(character) => Some(Input::Char(character)),
+                    // Code snippets contain newlines; without this the test
+                    // cannot be advanced past the first line break.
+                    KeyCode::Enter => Some(Input::Char('\n')),
+                    KeyCode::Backspace => Some(Input::Backspace),
+                    KeyCode::Esc => Some(Input::Escape),
+                    _ => None,
+                };
+                if let Some(input) = input {
+                    let actual = match input {
+                        Input::Char(character) => Some(character),
+                        _ => None,
+                    };
+                    let correct = test.session.handle(input, Instant::now());
+                    if let Some(actual) = actual {
+                        test.keyboard.press(actual, correct);
+                    }
+                    self.finish_if_needed()?;
+                }
+            }
+            Screen::Results => match key.code {
+                KeyCode::Tab => {
+                    if let Some(test) = &self.test {
+                        let target = test.session.target().iter().collect::<String>();
+                        let mode = match &test.mode {
+                            Mode::Timed(value) => Mode::Timed(*value),
+                            Mode::Words(value) => Mode::Words(*value),
+                            Mode::File(path) => Mode::File(path.clone()),
+                            Mode::Code(value) => Mode::Code(value.clone()),
+                            Mode::Zen => Mode::Zen,
+                        };
+                        let (corpus, language) = (test.corpus.clone(), test.language.clone());
+                        self.test = Some(TestState {
+                            mode,
+                            session: TypingSession::new(target),
+                            started_at: Utc::now(),
+                            keyboard: KeyboardState::default(),
+                            metrics: Metrics::from_parts(&[], &[], 0, 1),
+                            corpus,
+                            language,
+                            saved: false,
+                        });
+                        self.screen = Screen::Test;
+                    }
+                }
+                KeyCode::Enter => self.start_mode(
+                    self.test
+                        .as_ref()
+                        .map(|test| match &test.mode {
+                            Mode::Timed(v) => Mode::Timed(*v),
+                            Mode::Words(v) => Mode::Words(*v),
+                            Mode::File(p) => Mode::File(p.clone()),
+                            Mode::Code(v) => Mode::Code(v.clone()),
+                            Mode::Zen => Mode::Zen,
+                        })
+                        .unwrap_or(Mode::Timed(60)),
+                )?,
+                KeyCode::Char('h') => self.screen = Screen::History,
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(false),
+                _ => {}
+            },
+            Screen::History => match key.code {
+                KeyCode::Char('q') => return Ok(false),
+                KeyCode::Esc | KeyCode::Char('h') => self.screen = Screen::Results,
+                _ => {}
+            },
+        }
+        Ok(true)
+    }
+
+    fn tick(&mut self) -> Result<()> {
+        if let Some(test) = self.test.as_ref()
+            && let Mode::Timed(seconds) = test.mode
+            // The countdown only runs once the first key has been pressed.
+            && test.session.has_started()
+            && test.session.elapsed(Instant::now()) >= Duration::from_secs(seconds)
+        {
+            if let Some(test) = self.test.as_mut() {
+                test.session.stop();
+            }
+            self.finish_if_needed()?;
+        }
+        Ok(())
+    }
+
+    fn finish_if_needed(&mut self) -> Result<()> {
+        let Some(test) = self.test.as_mut() else {
+            return Ok(());
+        };
+        if !test.session.is_finished() || test.saved {
+            return Ok(());
+        }
+        let duration = test.session.elapsed(Instant::now()).as_millis() as u64;
+        test.metrics = Metrics::from_session(&test.session, duration.max(1));
+        // Abandoning a test before typing anything is not a result: recording it
+        // would drag down the rolling average with an empty 0 WPM row.
+        if !test.session.has_started() {
+            test.saved = true;
+            self.screen = Screen::Results;
+            return Ok(());
+        }
+        let mode = match &test.mode {
+            Mode::Timed(_) => "timed",
+            Mode::Words(_) => "words",
+            Mode::File(_) => "file",
+            Mode::Code(_) => "code",
+            Mode::Zen => "zen",
+        };
+        self.storage.insert_session(&SessionRecord {
+            started_at: test.started_at,
+            mode: mode.to_string(),
+            corpus: test.corpus.clone(),
+            language: test.language.clone(),
+            metrics: test.metrics.clone(),
+        })?;
+        test.saved = true;
+        self.screen = Screen::Results;
+        Ok(())
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        match self.screen {
+            Screen::Menu => self.draw_menu(frame),
+            Screen::Test => self.draw_test(frame),
+            Screen::Results => {
+                if let Some(test) = &self.test {
+                    results::render(
+                        frame,
+                        frame.area(),
+                        &test.metrics,
+                        self.storage.rolling_average(10).ok().flatten(),
+                    );
+                }
+            }
+            Screen::History => {
+                let sessions = self.storage.recent(100).unwrap_or_default();
+                history::render(frame, frame.area(), &sessions);
+            }
+        }
+    }
+
+    fn draw_menu(&self, frame: &mut Frame) {
+        let text = vec![
+            Line::from("RTyper"),
+            Line::from(""),
+            Line::from("1  Timed 60 seconds"),
+            Line::from("2  Timed 3 minutes"),
+            Line::from("3  Words 50"),
+            Line::from("4  Rust code snippet"),
+            Line::from("q  Quit"),
+        ];
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(Style::default().fg(Color::Cyan))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(" Developer typing trainer "),
+                ),
+            frame.area(),
+        );
+    }
+
+    fn draw_test(&self, frame: &mut Frame) {
+        let Some(test) = &self.test else { return };
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(5),
+                Constraint::Length(9),
+                Constraint::Length(3),
+            ])
+            .split(frame.area());
+        text_pane::render(frame, chunks[0], &test.session);
+        test.keyboard
+            .render(frame, chunks[1], test.session.next_char());
+        // Per-frame, so skip the per-key aggregation the bar never shows.
+        let live = Metrics::live(
+            &test.session,
+            test.session.elapsed(Instant::now()).as_millis() as u64 + 1,
+        );
+        metrics_bar::render(frame, chunks[2], &live);
+        let title = match test.mode {
+            Mode::Timed(seconds) => format!(" RTyper · {seconds}s · Esc finish "),
+            Mode::Words(words) => format!(" RTyper · {words} words "),
+            Mode::File(_) => " RTyper · file ".to_string(),
+            Mode::Code(_) => " RTyper · code ".to_string(),
+            Mode::Zen => " RTyper · zen · Esc finish ".to_string(),
+        };
+        frame.render_widget(
+            Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
+            frame.area(),
+        );
+    }
+}
