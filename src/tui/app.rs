@@ -9,7 +9,7 @@ use ratatui::{
     Frame, Terminal,
     backend::Backend,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::Line,
     widgets::{Block, Borders, Paragraph},
@@ -18,7 +18,7 @@ use ratatui::{
 use super::{
     event::{self, AppEvent},
     widgets::{
-        history,
+        branding, history,
         keyboard::{self, KeyboardState},
         metrics_bar, results, text_pane,
     },
@@ -84,6 +84,37 @@ struct App {
     options: TestOptions,
     storage: Storage,
     test: Option<TestState>,
+}
+
+/// Splits the menu's inner area into the option list and, when the terminal can
+/// spare the room, the signature column beside it.
+///
+/// The column is carved first and the fit judged on what it actually received:
+/// the solver shrinks it whenever the menu's share leaves too little, so asking
+/// [`branding::fits`] about the whole inner area instead would let the widest
+/// word be clipped. When it does not fit, the list keeps the full width — the
+/// layout the menu had before the signature existed.
+///
+/// Free-standing rather than a method so the width rule can be tested without a
+/// terminal or a database.
+fn menu_layout(inner: Rect) -> (Rect, Option<Rect>) {
+    // The longest option line, plus a little air before the signature.
+    const MENU_WIDTH: u16 = 22;
+    // Air either side of the art, so it never sits flush against the border.
+    const SIGNATURE_PAD: u16 = 2;
+
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(MENU_WIDTH),
+            Constraint::Length(branding::MIN_WIDTH + SIGNATURE_PAD),
+        ])
+        .split(inner);
+    if branding::fits(chunks[1]) {
+        (chunks[0], Some(chunks[1]))
+    } else {
+        (inner, None)
+    }
 }
 
 impl App {
@@ -332,15 +363,19 @@ impl App {
             Line::from("4  Rust code snippet"),
             Line::from("q  Quit"),
         ];
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Developer typing trainer ");
+        let inner = block.inner(frame.area());
+        frame.render_widget(block, frame.area());
+
+        let (menu_area, signature) = menu_layout(inner);
+        if let Some(signature) = signature {
+            branding::render(frame, signature);
+        }
         frame.render_widget(
-            Paragraph::new(text)
-                .style(Style::default().fg(Color::Cyan))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(" Developer typing trainer "),
-                ),
-            frame.area(),
+            Paragraph::new(text).style(Style::default().fg(Color::Cyan)),
+            menu_area,
         );
     }
 
@@ -385,5 +420,66 @@ impl App {
             Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
             frame.area(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+
+    #[test]
+    fn the_signature_column_is_never_narrower_than_its_art() {
+        // Regression: the fit used to be judged against the whole inner width
+        // rather than the column the signature actually receives. At 70 columns
+        // the menu's share left 46, and the last letter of NEIGHBORHOOD was
+        // sliced in half.
+        for width in 0..=200u16 {
+            for height in [0u16, 1, 12, 13, 24, 60] {
+                let inner = Rect::new(0, 0, width, height);
+                let (menu, signature) = menu_layout(inner);
+                let Some(signature) = signature else {
+                    assert_eq!(menu, inner, "the fallback must keep the whole width");
+                    continue;
+                };
+                assert!(
+                    signature.width >= branding::MIN_WIDTH,
+                    "art clipped at {width}x{height}"
+                );
+                assert!(
+                    signature.height >= branding::MIN_HEIGHT,
+                    "art clipped at {width}x{height}"
+                );
+                assert!(menu.width > 0, "menu squeezed out at {width}x{height}");
+                // The two columns must not overlap, or the art would paint over
+                // the options.
+                assert!(
+                    menu.x + menu.width <= signature.x,
+                    "columns overlap at {width}x{height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_menu_renders_into_every_plausible_terminal_size() {
+        for (width, height) in [(80, 24), (100, 30), (70, 24), (80, 12), (40, 10), (1, 1)] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let storage = Storage::open(file.path()).unwrap();
+            let app = App::new(
+                TestOptions {
+                    time: None,
+                    words: None,
+                    file: None,
+                    code: None,
+                    zen: false,
+                },
+                storage,
+            )
+            .unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| app.draw_menu(frame)).unwrap();
+        }
     }
 }

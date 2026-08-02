@@ -1,3 +1,4 @@
+pub mod branding;
 pub mod history;
 pub mod keyboard;
 pub mod metrics_bar;
