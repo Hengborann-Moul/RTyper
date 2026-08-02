@@ -17,7 +17,11 @@ use ratatui::{
 
 use super::{
     event::{self, AppEvent},
-    widgets::{history, keyboard::KeyboardState, metrics_bar, results, text_pane},
+    widgets::{
+        history,
+        keyboard::{self, KeyboardState},
+        metrics_bar, results, text_pane,
+    },
 };
 use crate::{
     cli::TestOptions,
@@ -185,7 +189,10 @@ impl App {
                 if let Some(input) = input {
                     let actual = match input {
                         Input::Char(character) => Some(character),
-                        _ => None,
+                        // Backspace carries no character of its own, so the
+                        // delete cap is addressed through a sentinel.
+                        Input::Backspace => Some(keyboard::BACKSPACE),
+                        Input::Escape => None,
                     };
                     let correct = test.session.handle(input, Instant::now());
                     if let Some(actual) = actual {
@@ -339,14 +346,25 @@ impl App {
 
     fn draw_test(&self, frame: &mut Frame) {
         let Some(test) = &self.test else { return };
+        // The text pane shows three rows plus its border and never uses more,
+        // so every surplus row is the keyboard's to take.
+        const TEXT_HEIGHT: u16 = 5;
+        const BAR_HEIGHT: u16 = 3;
+        // Slack around the board so it sits centred rather than wedged against
+        // the pane above it.
+        const KEYBOARD_MARGIN: u16 = 2;
+
+        let area = frame.area();
+        let budget = area.height.saturating_sub(TEXT_HEIGHT + BAR_HEIGHT);
+        let keyboard_height = budget.min(keyboard::desired_height(area.width) + KEYBOARD_MARGIN);
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Min(5),
-                Constraint::Length(9),
-                Constraint::Length(3),
+                Constraint::Min(TEXT_HEIGHT),
+                Constraint::Length(keyboard_height),
+                Constraint::Length(BAR_HEIGHT),
             ])
-            .split(frame.area());
+            .split(area);
         text_pane::render(frame, chunks[0], &test.session);
         test.keyboard
             .render(frame, chunks[1], test.session.next_char());
