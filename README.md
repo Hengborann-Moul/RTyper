@@ -5,8 +5,8 @@ shows the next key on a live keyboard, and stores each completed session in SQLi
 
 ## Install
 
-Requires Rust 1.85 or newer (the crate uses the 2024 edition). SQLite is compiled in, so there
-is no system library to install.
+Requires Rust 1.95 or newer. SQLite is compiled in, so there is no system library to install —
+but the build script that compiles it is what sets that floor.
 
 ```text
 git clone https://github.com/Hengborann-Moul/RTyper.git

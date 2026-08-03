@@ -39,9 +39,10 @@ Close and reopen your terminal so it picks up the new tools, then check they're 
 cargo --version
 ```
 
-You should see something like `cargo 1.97.1`. **The version must be 1.85 or newer.** RTyper uses
-Rust "edition 2024", a language revision that older compilers don't understand. If your version is
-older, update it:
+You should see something like `cargo 1.97.1`. **The version must be 1.95 or newer.** Three things
+push the floor up: RTyper uses Rust "edition 2024", which needs 1.85; `ratatui` — the library that
+draws the interface — needs 1.88; and the build script that compiles the bundled SQLite needs 1.95.
+If your version is older, update it:
 
 ```bash
 rustup update
@@ -220,7 +221,7 @@ environment variable.
 
 | Symptom | What's wrong | Fix |
 |---|---|---|
-| `edition2024 is required` | Your Rust is older than 1.85 | `rustup update` |
+| `edition2024 is required`, `not supported by the following packages`, or `cannot find macro cfg_select` | Your Rust is older than 1.95 | `rustup update` |
 | `linker 'cc' not found`, or errors mentioning `cc`/`link.exe` | No C compiler for the bundled SQLite | Install the C toolchain from step 1 |
 | `cargo run --time 60` gives "unexpected argument" | Missing separator | Use `cargo run -- --time 60` |
 | First build seems frozen | SQLite is compiling from source | Wait it out — it only happens once |
