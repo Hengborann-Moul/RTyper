@@ -141,35 +141,64 @@ jobs:
           rm -f *.sha256
           ls -l
 
-      - name: Extract changelog section
-        id: notes
+      - name: Build release notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          version="${{ needs.verify.outputs.version }}"
-          if awk -v heading="## [$version]" '
+          # Body = this version's CHANGELOG section, followed by install instructions
+          # generated from the same target list the build job used.
+          if awk -v heading="## [$VERSION]" '
                 index($0, heading) == 1 { found = 1; next }
                 found && /^## / { exit }
                 found { print }
-              ' CHANGELOG.md > release-notes.md && [ -s release-notes.md ]; then
-            echo "have_notes=true" >> "$GITHUB_OUTPUT"
+              ' CHANGELOG.md > body.md && [ -s body.md ]; then
+            echo "Using CHANGELOG section for $VERSION"
           else
-            echo "have_notes=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No CHANGELOG section for $VERSION — falling back to a bare heading"
+            printf 'Release %s.\n' "$TAG" > body.md
           fi
+
+          msrv=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)
+
+          {
+            printf '\n---\n\n## Install\n\n'
+            printf 'Download the archive for your platform, extract it, and put the `%s` binary\n' "$BIN_NAME"
+            printf 'somewhere on your PATH.\n\n'
+            printf '| Platform | Asset |\n| --- | --- |\n'
+            printf '| Linux x86_64 | `%s-%s-x86_64-unknown-linux-gnu.tar.gz` |\n' "$BIN_NAME" "$TAG"
+            printf '| Linux arm64 | `%s-%s-aarch64-unknown-linux-gnu.tar.gz` |\n' "$BIN_NAME" "$TAG"
+            printf '| macOS Intel | `%s-%s-x86_64-apple-darwin.tar.gz` |\n' "$BIN_NAME" "$TAG"
+            printf '| macOS Apple Silicon | `%s-%s-aarch64-apple-darwin.tar.gz` |\n' "$BIN_NAME" "$TAG"
+            printf '| Windows x86_64 | `%s-%s-x86_64-pc-windows-msvc.zip` |\n' "$BIN_NAME" "$TAG"
+            printf '\nEvery archive is listed in `SHA256SUMS.txt`. To verify a download:\n\n'
+            printf '```bash\nsha256sum -c SHA256SUMS.txt --ignore-missing\n```\n\n'
+            printf '## Build from source\n\n'
+            printf 'Requires Rust %s or newer. SQLite is compiled in, so there is no system\n' "$msrv"
+            printf 'library to install — but you do need a C compiler.\n\n'
+            printf '```bash\ncargo install --git https://github.com/%s --tag %s %s\n```\n' "$REPO" "$TAG" "$BIN_NAME"
+          } >> body.md
+
+          prev=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            printf '\n**Full changelog**: https://github.com/%s/compare/%s...%s\n' "$REPO" "$prev" "$TAG" >> body.md
+          fi
+
+          echo "--- release body ---"
+          cat body.md
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ needs.verify.outputs.tag }}"
-          args=(--title "$tag" --verify-tag)
+          args=(--title "$tag" --verify-tag --notes-file body.md)
           case "$tag" in
             *-alpha*|*-beta*|*-rc*) args+=(--prerelease) ;;
           esac
-          if [ "${{ steps.notes.outputs.have_notes }}" = "true" ]; then
-            args+=(--notes-file release-notes.md)
-          else
-            args+=(--generate-notes)
-          fi
           if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --notes-file body.md
             gh release upload "$tag" artifacts/* --clobber
           else
             gh release create "$tag" "${args[@]}" artifacts/*
