@@ -22,6 +22,33 @@ pub struct CodeSource {
     language: String,
 }
 
+/// Languages with at least one embedded snippet, sorted so help and error text
+/// list them in a stable order.
+pub fn available_languages() -> Vec<String> {
+    let mut languages: Vec<String> = SNIPPETS
+        .iter()
+        .filter_map(|raw| toml::from_str::<Snippet>(raw).ok())
+        .map(|snippet| snippet.language.to_ascii_lowercase())
+        .collect();
+    languages.sort();
+    languages.dedup();
+    languages
+}
+
+/// Checked before the alternate screen is entered, so an unknown language fails
+/// with a plain message instead of flashing an empty TUI first.
+pub fn ensure_available(language: &str) -> anyhow::Result<()> {
+    let language = language.to_ascii_lowercase();
+    let available = available_languages();
+    if available.contains(&language) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "no embedded {language} snippet found (available: {})",
+        available.join(", ")
+    )
+}
+
 impl CodeSource {
     pub fn new(language: &str) -> Self {
         Self {
@@ -53,4 +80,39 @@ impl TextSource for CodeSource {
 
 fn normalize_code(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\t', "    ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_embedded_snippet_parses() {
+        for raw in SNIPPETS {
+            toml::from_str::<Snippet>(raw).expect("embedded snippet should be valid TOML");
+        }
+        assert_eq!(available_languages().len(), SNIPPETS.len());
+    }
+
+    #[test]
+    fn the_advertised_languages_are_all_accepted() {
+        for language in available_languages() {
+            ensure_available(&language).expect("advertised language should be available");
+            ensure_available(&language.to_ascii_uppercase())
+                .expect("language matching should ignore case");
+        }
+    }
+
+    #[test]
+    fn an_unknown_language_is_rejected_and_lists_the_alternatives() {
+        let error = ensure_available("cobol").expect_err("cobol is not embedded");
+        let message = error.to_string();
+        assert!(message.contains("cobol"), "{message}");
+        for language in available_languages() {
+            assert!(
+                message.contains(&language),
+                "{message} should list {language}"
+            );
+        }
+    }
 }
