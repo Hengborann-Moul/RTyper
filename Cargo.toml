@@ -2,8 +2,15 @@
 name = "rtyper"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "A terminal typing trainer for developers"
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/Hengborann-Moul/RTyper"
+homepage = "https://github.com/Hengborann-Moul/RTyper"
+keywords = ["typing", "tui", "terminal", "trainer", "wpm"]
+categories = ["command-line-utilities"]
+exclude = ["/graphify-out/", "/build_instruction.md"]
 
 [dependencies]
 anyhow = "1"
@@ -20,3 +27,8 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

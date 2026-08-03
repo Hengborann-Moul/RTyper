@@ -18,6 +18,14 @@ use ratatui::{
 use crate::cli::TestOptions;
 
 pub fn run(options: TestOptions, db_path: PathBuf) -> Result<()> {
+    // Validate what we can while stdout is still a normal terminal, so a bad
+    // argument prints an error instead of flickering the alternate screen.
+    if let Some(language) = options.code.as_deref() {
+        crate::corpus::ensure_code_language(language)?;
+    }
+    if let Some(path) = options.file.as_deref() {
+        crate::corpus::ensure_file_readable(path)?;
+    }
     let mut terminal = setup_terminal()?;
     let result = app::run(&mut terminal, options, db_path);
     restore_terminal(&mut terminal)?;

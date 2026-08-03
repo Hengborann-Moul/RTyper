@@ -3,6 +3,23 @@
 RTyper is a terminal typing trainer for developers. It drills English words and code syntax,
 shows the next key on a live keyboard, and stores each completed session in SQLite.
 
+## Install
+
+Requires Rust 1.85 or newer (the crate uses the 2024 edition). SQLite is compiled in, so there
+is no system library to install.
+
+```text
+git clone https://github.com/Hengborann-Moul/RTyper.git
+cd RTyper
+cargo install --path .
+```
+
+That puts an `rtyper` binary on your `PATH`. To build without installing, use
+`cargo build --release` and run `target/release/rtyper`.
+
+New to Rust? [`build_instruction.md`](build_instruction.md) walks through the toolchain setup
+from scratch and explains how the code is organized.
+
 ## Run
 
 ```text
@@ -52,3 +69,7 @@ cargo clippy -- -D warnings
 
 Embedded corpora are under `assets/words` and `assets/code`. Code snippets are TOML records, so
 new language drills can be added without changing the renderer or scoring engine.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
