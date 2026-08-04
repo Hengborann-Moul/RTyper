@@ -6,7 +6,14 @@ shows the next key on a live keyboard, and stores each completed session in SQLi
 ## Install
 
 Requires Rust 1.95 or newer. SQLite is compiled in, so there is no system library to install —
-but the build script that compiles it is what sets that floor.
+but the build script that compiles it is what sets that floor. There are no prebuilt binaries;
+install from [crates.io](https://crates.io/crates/rtyper) with cargo:
+
+```text
+cargo install rtyper
+```
+
+To build from a local checkout instead:
 
 ```text
 git clone https://github.com/Hengborann-Moul/RTyper.git
@@ -14,7 +21,7 @@ cd RTyper
 cargo install --path .
 ```
 
-That puts an `rtyper` binary on your `PATH`. To build without installing, use
+Either way you get an `rtyper` binary on your `PATH`. To build without installing, use
 `cargo build --release` and run `target/release/rtyper`.
 
 New to Rust? [`build_instruction.md`](build_instruction.md) walks through the toolchain setup
